@@ -53,8 +53,12 @@ Reset               ,
 Clk                 ,
 //host processor    ,
 tx_pause_en         ,
+tx_pause_manual_en  ,
 xoff_cpu            ,
 xon_cpu             ,
+//auto watermark PAUSE (Step 5)
+auto_xoff_pulse     ,
+auto_xon_pulse      ,
 //MAC_rx_flow       ,
 pause_quanta        ,
 pause_quanta_val    ,
@@ -64,16 +68,23 @@ pause_quanta_sub    ,
 xoff_gen            ,
 xoff_gen_complete   ,
 xon_gen             ,
-xon_gen_complete    
-
+xon_gen_complete    ,
+//stats & debug outputs (Step 5/6)
+tx_pause_sent_pulse ,
+rx_pause_rcvd_pulse ,
+tx_paused_by_rx
 );
 
 input           Reset               ;
 input           Clk                 ;
                 //host processor    ;
 input           tx_pause_en         ;
+input           tx_pause_manual_en  ;
 input           xoff_cpu            ;
 input           xon_cpu             ;
+                //auto watermark PAUSE
+input           auto_xoff_pulse     ;
+input           auto_xon_pulse      ;
                 //MAC_rx_flow       ;
 input   [15:0]  pause_quanta        ;
 input           pause_quanta_val    ;
@@ -84,6 +95,10 @@ output          xoff_gen            ;
 input           xoff_gen_complete   ;
 output          xon_gen             ;
 input           xon_gen_complete    ;
+                //stats & debug outputs
+output          tx_pause_sent_pulse ;
+output          rx_pause_rcvd_pulse ;
+output          tx_paused_by_rx     ;
   
 //******************************************************************************
 //internal signals                                                              
@@ -101,6 +116,13 @@ reg             xon_gen                 ;
 reg [15:0]      pause_quanta_counter    ;
 reg             tx_pause_en_dl1         ;
 reg             tx_pause_en_dl2         ;
+reg             tx_pause_manual_en_dl1  ;
+reg             tx_pause_manual_en_dl2  ;
+reg             tx_pause_sent_pulse     ;
+reg             rx_pause_rcvd_pulse     ;
+
+assign tx_paused_by_rx = pause_apply;
+
 //******************************************************************************  
 //boundery signal processing                                                               
 //******************************************************************************
@@ -153,13 +175,17 @@ always @ (posedge Clk or posedge Reset)
 always @ (posedge Clk or posedge Reset)
     if (Reset)
         begin           
-        tx_pause_en_dl1     <=0;
-        tx_pause_en_dl2     <=0; 
+        tx_pause_en_dl1        <=0;
+        tx_pause_en_dl2        <=0; 
+        tx_pause_manual_en_dl1 <=0;
+        tx_pause_manual_en_dl2 <=0;
         end
     else
         begin           
-        tx_pause_en_dl1     <=tx_pause_en;
-        tx_pause_en_dl2     <=tx_pause_en_dl1; 
+        tx_pause_en_dl1        <=tx_pause_en;
+        tx_pause_en_dl2        <=tx_pause_en_dl1; 
+        tx_pause_manual_en_dl1 <=tx_pause_manual_en;
+        tx_pause_manual_en_dl2 <=tx_pause_manual_en_dl1;
         end     
 
 //******************************************************************************        
@@ -170,7 +196,7 @@ always @ (posedge Clk or posedge Reset)
         xoff_gen        <=0;
     else if (xoff_gen_complete)
         xoff_gen        <=0;
-    else if (xoff_cpu_dl1&&!xoff_cpu_dl2)
+    else if ((tx_pause_manual_en_dl2 && xoff_cpu_dl1 && !xoff_cpu_dl2) || auto_xoff_pulse)
         xoff_gen        <=1;
 
 always @ (posedge Clk or posedge Reset)
@@ -178,7 +204,7 @@ always @ (posedge Clk or posedge Reset)
         xon_gen     <=0;
     else if (xon_gen_complete)
         xon_gen     <=0;
-    else if (xon_cpu_dl1&&!xon_cpu_dl2)
+    else if ((tx_pause_manual_en_dl2 && xon_cpu_dl1 && !xon_cpu_dl2) || auto_xon_pulse)
         xon_gen     <=1;                     
 
 always @ (posedge Clk or posedge Reset)
@@ -196,5 +222,17 @@ always @ (posedge Clk or posedge Reset)
         pause_apply     <=0;
     else if (tx_pause_en_dl2)
         pause_apply     <=1;
+
+always @ (posedge Clk or posedge Reset)
+    if (Reset)
+        begin
+        tx_pause_sent_pulse <= 1'b0;
+        rx_pause_rcvd_pulse <= 1'b0;
+        end
+    else
+        begin
+        tx_pause_sent_pulse <= xoff_gen_complete || xon_gen_complete;
+        rx_pause_rcvd_pulse <= pause_quanta_val_dl1 && !pause_quanta_val_dl2;
+        end
         
 endmodule

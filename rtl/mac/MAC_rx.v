@@ -17,13 +17,15 @@ module MAC_rx (
     // Flow control signals (to MAC_tx)
     output wire [15:0] pause_quanta,
     output wire        pause_quanta_val,
-    // Pre-FIFO filter hook (Step 5 rx_pkt_filter.v connects here)
+    // Pre-FIFO filter hook & Step 5 rx_pkt_filter outputs
     output wire        MAC_add_en,
     output wire        CRC_init,
     output wire [7:0]  rx_byte_out,
     output wire        rx_byte_en,
     output wire        broadcast_ptr,
     input  wire        filter_drop,
+    output wire [2:0]  detected_pkt_type,
+    output wire        filtered_drop_pulse,
     // Legacy user interface (retained for optional compatibility)
     output wire        Rx_mac_ra,
     input  wire        Rx_mac_rd,
@@ -54,6 +56,19 @@ module MAC_rx (
     input  wire [5:0]  RX_IFG_SET,
     input  wire [13:0] RX_MAX_LENGTH,
     input  wire [6:0]  RX_MIN_LENGTH,
+    // Step 5 pre-FIFO filter CSR config (synced to rx_mac_clk)
+    input  wire        promiscuous_en,
+    input  wire        ucast_match_en,
+    input  wire [47:0] rx_mac_addr,
+    input  wire        bcast_en,
+    input  wire        mcast_hash_en,
+    input  wire        mcast_all_en,
+    input  wire [63:0] mcast_hash_table,
+    input  wire        vlan_filter_en,
+    input  wire        ethertype_filter_en,
+    input  wire [11:0] vlan_id_match,
+    input  wire [15:0] ethertype_match,
+    input  wire        drop_pause_frames,
     // RMON / legacy stats outputs
     output wire [13:0] Rx_pkt_length_rmon,
     output wire        Rx_apply_rmon,
@@ -63,16 +78,24 @@ module MAC_rx (
     //----------------------------------------------------------
     // Internal signals
     //----------------------------------------------------------
-    wire       CRC_en;
-    wire       CRC_err;
-    wire [7:0] Fifo_data;
-    wire       Fifo_data_en;
-    wire       Fifo_full;
-    wire       Fifo_data_err;
-    wire       Fifo_data_end;
+    wire        CRC_en;
+    wire        CRC_err;
+    wire [31:0] crc_reg;
+    wire [7:0]  Fifo_data;
+    wire        Fifo_data_en;
+    wire        Fifo_full;
+    wire        Fifo_data_err;
+    wire        Fifo_data_end;
+    wire [13:0] byte_idx;
+    wire        filter_drop_int;
+    wire        filter_drop_combined;
+    wire        filter_drop_pulse_int;
+    wire        pause_dropped_pulse;
 
-    assign rx_byte_out = Fifo_data;
-    assign rx_byte_en  = Fifo_data_en;
+    assign rx_byte_out          = Fifo_data;
+    assign rx_byte_en           = Fifo_data_en;
+    assign filter_drop_combined = filter_drop | filter_drop_int;
+    assign filtered_drop_pulse  = filter_drop_pulse_int | pause_dropped_pulse;
 
     //----------------------------------------------------------
     // Submodule instantiations
@@ -87,10 +110,13 @@ module MAC_rx (
         .CRC_init            (CRC_init),
         .CRC_err             (CRC_err),
         .MAC_add_en          (MAC_add_en),
-        .MAC_rx_add_chk_err  (1'b0),          // replaced by filter_drop in Step 5
-        .filter_drop         (filter_drop),
+        .MAC_rx_add_chk_err  (1'b0),
+        .filter_drop         (filter_drop_combined),
+        .drop_pause_frames   (drop_pause_frames),
+        .byte_idx            (byte_idx),
+        .pause_dropped_pulse (pause_dropped_pulse),
         .broadcast_ptr       (broadcast_ptr),
-        .broadcast_drop      (1'b0),          // replaced by filter_drop in Step 5
+        .broadcast_drop      (1'b0),
         .pause_quanta        (pause_quanta),
         .pause_quanta_val    (pause_quanta_val),
         .Fifo_data           (Fifo_data),
@@ -111,6 +137,31 @@ module MAC_rx (
         .RX_IFG_SET          (RX_IFG_SET),
         .RX_MAX_LENGTH       (RX_MAX_LENGTH),
         .RX_MIN_LENGTH       (RX_MIN_LENGTH)
+    );
+
+    rx_pkt_filter u_rx_pkt_filter (
+        .clk                 (Clk),
+        .rst                 (Reset),
+        .sfd_pulse           (CRC_init),
+        .byte_en             (Fifo_data_en),
+        .byte_idx            (byte_idx),
+        .rx_byte             (Fifo_data),
+        .crc_reg             (crc_reg),
+        .promiscuous_en      (promiscuous_en),
+        .ucast_match_en      (ucast_match_en),
+        .rx_mac_addr         (rx_mac_addr),
+        .bcast_en            (bcast_en),
+        .mcast_hash_en       (mcast_hash_en),
+        .mcast_all_en        (mcast_all_en),
+        .mcast_hash_table    (mcast_hash_table),
+        .vlan_filter_en      (vlan_filter_en),
+        .ethertype_filter_en (ethertype_filter_en),
+        .vlan_id_match       (vlan_id_match),
+        .ethertype_match     (ethertype_match),
+        .drop_pause_frames   (drop_pause_frames),
+        .filter_drop         (filter_drop_int),
+        .detected_pkt_type   (detected_pkt_type),
+        .filtered_drop_pulse (filter_drop_pulse_int)
     );
 
     MAC_rx_FF u_MAC_rx_FF (
@@ -148,7 +199,8 @@ module MAC_rx (
         .CRC_init   (CRC_init),
         .CRC_en     (CRC_en),
         .CRC_chk_en (CRC_chk_en),
-        .CRC_err    (CRC_err)
+        .CRC_err    (CRC_err),
+        .crc_reg    (crc_reg)
     );
 
 endmodule

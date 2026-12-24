@@ -44,8 +44,16 @@ module MAC_tx (
     input  wire [13:0] TX_MAX_LENGTH,
     input  wire [47:0] tx_mac_addr,
     input  wire        tx_pause_en,
+    input  wire        tx_pause_manual_en,
     input  wire        xoff_cpu,
     input  wire        xon_cpu,
+    // Auto watermark PAUSE triggers (from auto_pause_ctrl, Step 5)
+    input  wire        auto_xoff_pulse,
+    input  wire        auto_xon_pulse,
+    // Flow control status/stat pulses (Step 5/6)
+    output wire        tx_pause_sent_pulse,
+    output wire        rx_pause_rcvd_pulse,
+    output wire        tx_paused_by_rx,
     // MAC_rx flow control interface
     input  wire [15:0] pause_quanta,
     input  wire        pause_quanta_val
@@ -136,19 +144,25 @@ module MAC_tx (
     );
 
     flow_ctrl u_flow_ctrl (
-        .Reset             (Reset),
-        .Clk               (Clk),
-        .tx_pause_en       (tx_pause_en),
-        .xoff_cpu          (xoff_cpu),
-        .xon_cpu           (xon_cpu),
-        .pause_quanta      (pause_quanta),
-        .pause_quanta_val  (pause_quanta_val),
-        .pause_apply       (pause_apply),
-        .pause_quanta_sub  (pause_quanta_sub),
-        .xoff_gen          (xoff_gen),
-        .xoff_gen_complete (xoff_gen_complete),
-        .xon_gen           (xon_gen),
-        .xon_gen_complete  (xon_gen_complete)
+        .Reset               (Reset),
+        .Clk                 (Clk),
+        .tx_pause_en         (tx_pause_en),
+        .tx_pause_manual_en  (tx_pause_manual_en),
+        .xoff_cpu            (xoff_cpu),
+        .xon_cpu             (xon_cpu),
+        .auto_xoff_pulse     (auto_xoff_pulse),
+        .auto_xon_pulse      (auto_xon_pulse),
+        .pause_quanta        (pause_quanta),
+        .pause_quanta_val    (pause_quanta_val),
+        .pause_apply         (pause_apply),
+        .pause_quanta_sub    (pause_quanta_sub),
+        .xoff_gen            (xoff_gen),
+        .xoff_gen_complete   (xoff_gen_complete),
+        .xon_gen             (xon_gen),
+        .xon_gen_complete    (xon_gen_complete),
+        .tx_pause_sent_pulse (tx_pause_sent_pulse),
+        .rx_pause_rcvd_pulse (rx_pause_rcvd_pulse),
+        .tx_paused_by_rx     (tx_paused_by_rx)
     );
 
 `ifdef MAC_SOURCE_REPLACE_EN

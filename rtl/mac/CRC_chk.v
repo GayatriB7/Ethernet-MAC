@@ -55,7 +55,8 @@ CRC_init    ,
 CRC_en      ,
 //From CPU  
 CRC_chk_en  ,
-CRC_err     
+CRC_err     ,
+crc_reg
 );
 input       Reset       ;
 input       Clk         ;
@@ -64,7 +65,8 @@ input       CRC_init    ;
 input       CRC_en      ;
             //From CPU
 input       CRC_chk_en  ;
-output      CRC_err     ; 
+output      CRC_err     ;
+output[31:0] crc_reg    ;
 //******************************************************************************   
 //internal signals                                                              
 //******************************************************************************
@@ -122,5 +124,6 @@ always @ (posedge Clk or posedge Reset)
         CRC_reg     <=NextCRC(CRC_data,CRC_reg);
 
 assign  CRC_err = CRC_chk_en&(CRC_reg[31:0] != 32'hc704dd7b);
+assign  crc_reg = CRC_reg;
 
 endmodule

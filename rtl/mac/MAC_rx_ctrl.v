@@ -25,6 +25,9 @@ module MAC_rx_ctrl (
     output reg         MAC_add_en,
     input  wire        MAC_rx_add_chk_err,
     input  wire        filter_drop,
+    input  wire        drop_pause_frames,
+    output wire [13:0] byte_idx,
+    output reg         pause_dropped_pulse,
     // broadcast_filter
     output reg         broadcast_ptr,
     input  wire        broadcast_drop,
@@ -104,11 +107,13 @@ module MAC_rx_ctrl (
     reg [7:0]  ethertype_hi_lat;
     reg [1:0]  da_type_lat;       // 00=unicast, 01=multicast, 11=broadcast
     reg        da_all_ff;
+    reg        filter_drop_lat;
 
     wire [13:0] frame_len_actual;
     wire [5:0]  rx_ifg_target;
 
     assign frame_len_actual   = Frame_length_counter;
+    assign byte_idx           = Frame_length_counter;
     assign Rx_pkt_length_rmon = frame_len_actual;
     assign rx_fsm_state_dbg   = Current_state;
     assign rx_ifg_target      = (RX_IFG_SET > 6'd4) ? (RX_IFG_SET - 6'd4) : 6'd0;
@@ -242,7 +247,8 @@ module MAC_rx_ctrl (
                          Current_state == State_FFFullErrEnd);
         Fifo_data_err = (Current_state == State_ErrEnd   ||
                          Current_state == State_CRCErrEnd ||
-                         Current_state == State_FFFullErrEnd);
+                         Current_state == State_FFFullErrEnd ||
+                         (Current_state == State_OkEnd && pause_frame_ptr && drop_pause_frames));
         CRC_en        = (Current_state == State_data);
         CRC_init      = (Current_state == State_SFD);
         MAC_add_en    = (Frame_length_counter >= 14'd1 && Frame_length_counter <= 14'd6)
@@ -279,19 +285,25 @@ module MAC_rx_ctrl (
             err_overrun_lat   <= 1'b0;
             is_vlan_lat       <= 1'b0;
             ethertype_hi_lat  <= 8'h00;
-            da_type_lat       <= 2'b00;
-            da_all_ff         <= 1'b0;
+            da_type_lat         <= 2'b00;
+            da_all_ff           <= 1'b0;
+            filter_drop_lat     <= 1'b0;
         end else if (Current_state == State_idle) begin
-            err_phy_lat       <= 1'b0;
-            err_trunc_lat     <= 1'b0;
-            err_oversize_lat  <= 1'b0;
-            err_undersize_lat <= 1'b0;
-            err_overrun_lat   <= 1'b0;
-            is_vlan_lat       <= 1'b0;
-            ethertype_hi_lat  <= 8'h00;
-            da_type_lat       <= 2'b00;
-            da_all_ff         <= 1'b0;
+            err_phy_lat         <= 1'b0;
+            err_trunc_lat       <= 1'b0;
+            err_oversize_lat    <= 1'b0;
+            err_undersize_lat   <= 1'b0;
+            err_overrun_lat     <= 1'b0;
+            is_vlan_lat         <= 1'b0;
+            ethertype_hi_lat    <= 8'h00;
+            da_type_lat         <= 2'b00;
+            da_all_ff           <= 1'b0;
+            filter_drop_lat     <= 1'b0;
         end else begin
+            // Latch pre-FIFO filter drop so State_ErrEnd suppresses status push
+            if (Current_state == State_data && filter_drop)
+                filter_drop_lat <= 1'b1;
+
             // PHY RX error anywhere in preamble / SFD / data
             if (RxErr && (Current_state == State_preamble ||
                           Current_state == State_SFD      ||
@@ -344,43 +356,48 @@ module MAC_rx_ctrl (
     //----------------------------------------------------------
     always @(posedge Clk or posedge Reset) begin
         if (Reset) begin
-            rx_status_valid   <= 1'b0;
-            rx_status_len     <= 14'd0;
-            rx_status_type    <= 3'b000;
-            rx_status_err_vec <= 7'd0;
-        end else if (Current_state == State_OkEnd      ||
-                     Current_state == State_CRCErrEnd  ||
-                     Current_state == State_ErrEnd     ||
-                     Current_state == State_FFFullErrEnd) begin
-            rx_status_valid <= 1'b1;
-            rx_status_len   <= (rx_append_crc || frame_len_actual < 14'd4)
-                               ? frame_len_actual
-                               : (frame_len_actual - 14'd4);
-
-            // Frame type classification (Section 2.4)
-            if (pause_frame_ptr)
-                rx_status_type <= 3'b100; // PAUSE / Control
-            else if (is_vlan_lat)
-                rx_status_type <= 3'b011; // VLAN-tagged
-            else if (da_all_ff)
-                rx_status_type <= 3'b010; // Broadcast
-            else if (da_type_lat[0])
-                rx_status_type <= 3'b001; // Multicast
-            else
-                rx_status_type <= 3'b000; // Unicast
-
-            // err_vec = {underrun, overrun, trunc, phy, undersize, oversize, crc}
-            rx_status_err_vec <= {
-                1'b0,
-                (err_overrun_lat || Current_state == State_FFFullErrEnd),
-                err_trunc_lat,
-                err_phy_lat,
-                err_undersize_lat,
-                err_oversize_lat,
-                (Current_state == State_CRCErrEnd)
-            };
+            rx_status_valid     <= 1'b0;
+            rx_status_len       <= 14'd0;
+            rx_status_type      <= 3'b000;
+            rx_status_err_vec   <= 7'd0;
+            pause_dropped_pulse <= 1'b0;
         end else begin
-            rx_status_valid <= 1'b0;
+            pause_dropped_pulse <= (Current_state == State_OkEnd && pause_frame_ptr && drop_pause_frames);
+
+            if ((Current_state == State_OkEnd && !(pause_frame_ptr && drop_pause_frames)) ||
+                Current_state == State_CRCErrEnd  ||
+                (Current_state == State_ErrEnd && !filter_drop_lat) ||
+                Current_state == State_FFFullErrEnd) begin
+                rx_status_valid <= 1'b1;
+                rx_status_len   <= (rx_append_crc || frame_len_actual < 14'd4)
+                                   ? frame_len_actual
+                                   : (frame_len_actual - 14'd4);
+
+                // Frame type classification (Section 2.4)
+                if (pause_frame_ptr)
+                    rx_status_type <= 3'b100; // PAUSE / Control
+                else if (is_vlan_lat)
+                    rx_status_type <= 3'b011; // VLAN-tagged
+                else if (da_all_ff)
+                    rx_status_type <= 3'b010; // Broadcast
+                else if (da_type_lat[0])
+                    rx_status_type <= 3'b001; // Multicast
+                else
+                    rx_status_type <= 3'b000; // Unicast
+
+                // err_vec = {underrun, overrun, trunc, phy, undersize, oversize, crc}
+                rx_status_err_vec <= {
+                    1'b0,
+                    (err_overrun_lat || Current_state == State_FFFullErrEnd),
+                    err_trunc_lat,
+                    err_phy_lat,
+                    err_undersize_lat,
+                    err_oversize_lat,
+                    (Current_state == State_CRCErrEnd)
+                };
+            end else begin
+                rx_status_valid <= 1'b0;
+            end
         end
     end
 
